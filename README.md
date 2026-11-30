@@ -12,6 +12,8 @@ Besuch einschlafen; diese Läufe öffnen sie in einem echten Headless-Browser un
 
 Ein Fehlschlag legt ein Issue an (nur eines je Fehlerbild); es schließt sich, sobald ein Lauf wieder grün ist.
 
+Streamlit zählt jeden Browser ohne Cookies als neuen Betrachter. Beide Weck-Workflows speichern deshalb je App die Cookies und den localStorage (`KEEP_ALIVE_STATE_DIR`) und teilen sie über den Actions-Cache (`viewer-state-…`); `merge-viewer-state.mjs` führt gleichzeitig laufende Workflows zusammen. So soll der Weck-Lauf je App als derselbe Betrachter erscheinen. Wird der Cache gelöscht (GitHub entfernt Einträge, die sieben Tage niemand liest), zählt jede App einmal einen neuen.
+
 **Neue Demo eintragen:** Adresse in `DEMO_URLS` in `.github/scripts/keep-alive.mjs` und in `KEEP_ALIVE_URLS` der beiden Workflows ergänzen.
 
 **Aktuelle Demos:**

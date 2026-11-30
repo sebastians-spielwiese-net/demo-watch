@@ -3,7 +3,8 @@
 // actual visit and doesn't fall asleep from inactivity. If a demo is
 // already asleep, clicks the "wake it back up" button and waits for the
 // real reboot before checking the app rendered.
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { chromium } from "playwright";
 
 const DEMO_URLS = [
@@ -233,9 +234,17 @@ async function findScriptError(frame) {
   return found ? firstErrorLine(found.text) : null;
 }
 
-async function visit(context, url) {
-  const page = await context.newPage();
+async function visit(url) {
+  let context = sharedContext;
+  let page = null;
+  let stored = null;
   try {
+    if (STATE_DIR) {
+      stored = loadViewer(url);
+      // Ein unbrauchbarer gespeicherter Zustand darf die App nicht dauerhaft unbesuchbar machen: dann ohne ihn weiter
+      context = await newVisitorContext(stored?.state).catch(() => newVisitorContext());
+    }
+    page = await context.newPage();
     // "networkidle" is unreliable for Streamlit: the app holds a persistent
     // WebSocket open, which on some demos never lets the network go idle -
     // domcontentloaded is enough here, the real confirmation is the
@@ -270,7 +279,12 @@ async function visit(context, url) {
   } catch (err) {
     return { ok: false, kind: "unklar", detail: err.message.split("\n")[0] };
   } finally {
-    await page.close();
+    if (!STATE_DIR) await page?.close();
+    else if (context) {
+      // Auch nach einem Fehlschlag speichern: die Cloud hat den Betrachter dann meist schon gesehen
+      await saveViewer(context, url, stored).catch((err) => console.log(`  -> viewer state not saved (${err.message.split("\n")[0]}): ${url}`));
+      await context.close();
+    }
   }
 }
 
@@ -323,13 +337,34 @@ const MAX_ATTEMPTS = Math.max(1, Number.parseInt(process.env.KEEP_ALIVE_ATTEMPTS
 const browser = await chromium.launch({
   args: ["--disable-blink-features=AutomationControlled"],
 });
-const context = await browser.newContext({
-  userAgent:
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-});
-await context.addInitScript(() => {
-  Object.defineProperty(navigator, "webdriver", { get: () => undefined });
-});
+// KEEP_ALIVE_STATE_DIR=<Ordner>: Streamlit zählt jeden Browser ohne Cookies als neuen Betrachter. Gegentest 2026-11-29 (Statistik im
+// Dashboard): drei Besuche mit demselben gespeicherten Zustand waren ein Betrachter, drei Besuche ohne Cookies drei. Mit dem Ordner bekommt
+// deshalb jede App einen eigenen Browser-Kontext, dessen Cookies und localStorage in <Ordner>/<Adresse>.json bleiben. Je App eine Datei,
+// weil ein gemeinsamer Kontext für Hunderte Apps an Chromiums Obergrenze für Cookies stieße. "created" ist der erste Besuch mit diesem
+// Zustand; danach entscheidet merge-viewer-state.mjs, welcher von zwei Läufen gilt. Ohne den Ordner: ein frischer Kontext je Lauf.
+const STATE_DIR = process.env.KEEP_ALIVE_STATE_DIR ?? "";
+if (STATE_DIR) mkdirSync(STATE_DIR, { recursive: true });
+// Die Anmelde-Cookies der Cloud werden nicht aufgehoben: sie laufen ab (share.streamlit.io nach 4 Stunden, jede Sitzung hat einen eigenen
+// Zeitstempel), und mit ungültigen Werten lädt die App nicht mehr (2026-11-29 an vrp-demo: kein App-Rahmen; ohne sie lädt sie, und
+// ajs_anonymous_id und proxy-tracking-id bleiben gleich). Die Cloud meldet den Besuch dann jedes Mal neu an.
+const LOGIN_COOKIES = /^(streamlit_session|_streamlit_csrf)$/;
+const withoutLogin = (state) => ({ ...state, cookies: state.cookies.filter((c) => !LOGIN_COOKIES.test(c.name)) });
+const viewerFile = (url) => join(STATE_DIR, `${url.replace(/^https?:\/\//, "").replace(/[^a-z0-9.-]+/gi, "_").replace(/_+$/, "")}.json`);
+function loadViewer(url) {
+  try {
+    const stored = JSON.parse(readFileSync(viewerFile(url), "utf8"));
+    return Array.isArray(stored?.state?.cookies) && Number.isFinite(stored.created) ? { ...stored, state: withoutLogin(stored.state) } : null;
+  } catch {
+    return null; // noch keine Datei oder unlesbar: neuer Betrachter
+  }
+}
+async function saveViewer(context, url, previous) {
+  // Ohne Cookie für die App selbst (Seite gar nicht erreicht) gibt es nichts Wiedererkennbares: den alten Stand behalten
+  if ((await context.cookies(url)).length === 0) return;
+  const state = withoutLogin(await context.storageState());
+  const now = Date.now();
+  writeFileSync(viewerFile(url), JSON.stringify({ created: previous?.created ?? now, saved: now, state }), "utf8");
+}
 
 // Hänger der Cloud abfangen (gemessen 2026-11-04, nicht an unseren Demos, nicht an der Last): Streamlit 1.66 lädt über 100 kleine
 // Frontend-Chunks (/~/+/static/js/*.js, /-/build/assets/*.js), und jede siebte bis dritte Anfrage der Cloud-Weiterleitung bleibt 40 bis
@@ -339,7 +374,7 @@ await context.addInitScript(() => {
 // an den Browser geben. WebSocket (die eigentliche Sitzung) und alle anderen Anfragen laufen unverändert.
 const ASSET_TIMEOUT_MS = 8_000;
 const ASSET_TRIES = 6;
-await context.route(/\/(~\/\+\/static|-\/build)\//, async (route) => {
+async function fetchAsset(route) {
   let last = null;
   for (let i = 0; i < ASSET_TRIES; i++) {
     try {
@@ -356,7 +391,21 @@ await context.route(/\/(~\/\+\/static|-\/build)\//, async (route) => {
   } catch {
     // Seite schon geschlossen
   }
-});
+}
+
+async function newVisitorContext(storageState) {
+  const context = await browser.newContext({
+    storageState,
+    userAgent:
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  });
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+  });
+  await context.route(/\/(~\/\+\/static|-\/build)\//, fetchAsset);
+  return context;
+}
+const sharedContext = STATE_DIR ? null : await newVisitorContext();
 
 // Letztes Ergebnis je Adresse. Die FAIL-Zeilen gehen auf stdout (nicht stderr): `portfolio_ops` liest stdout, und im Workflow
 // ist `2>&1` gesetzt, dort ändert sich nichts. Format: "FAIL <url>: skriptfehler: <erste Fehlerzeile>" bzw. "nicht-gefunden: ..." bzw.
@@ -374,7 +423,7 @@ for (let attempt = 1; attempt <= MAX_ATTEMPTS && pending.length > 0; attempt++) 
     console.log(`\nAttempt ${attempt}/${MAX_ATTEMPTS}, one at a time, for ${pending.length} demo(s): ${pending.join(", ")}`);
   }
   const results = await mapWithConcurrency(pending, concurrency, (url) =>
-    overBudget() ? { ok: false, kind: "unklar", detail: "nicht besucht: Zeitbudget des Laufs aufgebraucht" } : visit(context, url),
+    overBudget() ? { ok: false, kind: "unklar", detail: "nicht besucht: Zeitbudget des Laufs aufgebraucht" } : visit(url),
   );
   const stillFailing = [];
   pending.forEach((url, i) => {

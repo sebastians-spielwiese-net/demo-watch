@@ -48,10 +48,20 @@ jobs:
       - name: Install Chromium
         if: steps.cache-chromium.outputs.cache-hit != 'true'
         run: npx playwright install chromium
+      # Cookies je App aus früheren Läufen, damit der Weck-Lauf in der Statistik von Streamlit je App derselbe Betrachter bleibt
+      # (KEEP_ALIVE_STATE_DIR in keep-alive.mjs). Beide Weck-Workflows teilen sich den Cache; der Schlüssel dieses Laufs gibt es beim Laden
+      # noch nicht, deshalb liefert restore-keys den zuletzt gespeicherten Stand. Er liegt bewusst nicht als Datei im öffentlichen Repo.
+      - name: Betrachter-Zustand laden
+        uses: actions/cache/restore@v6
+        with:
+          path: viewer-state
+          key: viewer-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: viewer-state-
       - name: Wake sleeping demos (alle 5 Minuten, 4,5 Stunden)
         id: loop
         shell: bash
         env:
+          KEEP_ALIVE_STATE_DIR: viewer-state
           KEEP_ALIVE_ONLY_ASLEEP: "1"
           # Die Demos der Spielwiese; neue Demos hier und in der Liste DEMO_URLS von keep-alive.mjs eintragen
           KEEP_ALIVE_URLS: "https://spielwiese-figurenwert-demo.streamlit.app/,https://spielwiese-taktik-muster-demo.streamlit.app/,https://spielwiese-partieformular-demo.streamlit.app/,https://spielwiese-sudoku-trainer-demo.streamlit.app/"
@@ -80,6 +90,30 @@ jobs:
           done
           # der Zustand des letzten Durchgangs entscheidet ueber das Issue (keep-alive.log wird je Durchgang neu geschrieben)
           exit "$rc"
+
+      # Während dieses Laufs kann der andere Weck-Workflow gespeichert haben: dessen Stand dazuladen und zusammenführen, dann speichern
+      - name: Betrachter-Zustand dieses Laufs beiseitelegen
+        if: always()
+        run: if [ -d viewer-state ]; then mv viewer-state viewer-state-lauf; fi
+
+      - name: Neuesten Betrachter-Zustand dazuladen
+        if: always()
+        uses: actions/cache/restore@v6
+        with:
+          path: viewer-state
+          key: viewer-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: viewer-state-
+
+      - name: Betrachter-Zustand zusammenführen
+        if: always()
+        run: node .github/scripts/merge-viewer-state.mjs viewer-state-lauf viewer-state
+
+      - name: Betrachter-Zustand speichern
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: viewer-state
+          key: viewer-state-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Betroffene Demos für das Issue zusammenstellen
         if: always()
