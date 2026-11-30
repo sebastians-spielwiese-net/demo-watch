@@ -21,7 +21,7 @@ permissions:
 jobs:
   visit-demos:
     runs-on: ubuntu-latest
-    # Ein Lauf, in dem beide Demos schlafen, braucht wenige Minuten
+    # Obergrenze mit Reserve für die wenigen Demos der Spielwiese
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -48,8 +48,8 @@ jobs:
       - name: Visit every demo
         # tee behält das Protokoll für das Issue (bash läuft mit pipefail: ein Fehlschlag des Skripts bleibt einer)
         env:
-          # Die beiden Demos der Spielwiese; neue Demos hier und in der Liste DEMO_URLS von keep-alive.mjs eintragen
-          KEEP_ALIVE_URLS: "https://spielwiese-figurenwert-demo.streamlit.app/,https://spielwiese-taktik-muster-demo.streamlit.app/,https://spielwiese-partieformular-demo.streamlit.app/"
+          # Die Demos der Spielwiese; neue Demos hier und in der Liste DEMO_URLS von keep-alive.mjs eintragen
+          KEEP_ALIVE_URLS: "https://spielwiese-figurenwert-demo.streamlit.app/,https://spielwiese-taktik-muster-demo.streamlit.app/,https://spielwiese-partieformular-demo.streamlit.app/,https://spielwiese-sudoku-trainer-demo.streamlit.app/"
           KEEP_ALIVE_BUDGET_MIN: "30"
         run: node .github/scripts/keep-alive.mjs 2>&1 | tee keep-alive.log
 

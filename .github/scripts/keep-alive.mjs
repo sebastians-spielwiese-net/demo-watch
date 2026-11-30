@@ -10,6 +10,7 @@ const DEMO_URLS = [
   "https://spielwiese-figurenwert-demo.streamlit.app/",
   "https://spielwiese-taktik-muster-demo.streamlit.app/",
   "https://spielwiese-partieformular-demo.streamlit.app/",
+  "https://spielwiese-sudoku-trainer-demo.streamlit.app/",
 ];
 
 // KEEP_ALIVE_ONLY=multicriteria,raptor node .github/scripts/keep-alive.mjs visits just the matching demos (local check).
