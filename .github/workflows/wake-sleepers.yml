@@ -52,11 +52,20 @@ jobs:
       # (KEEP_ALIVE_STATE_DIR in keep-alive.mjs). Beide Weck-Workflows teilen sich den Cache; der Schlüssel dieses Laufs gibt es beim Laden
       # noch nicht, deshalb liefert restore-keys den zuletzt gespeicherten Stand. Er liegt bewusst nicht als Datei im öffentlichen Repo.
       - name: Betrachter-Zustand laden
+        id: viewer-state
         uses: actions/cache/restore@v6
         with:
           path: viewer-state
           key: viewer-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: viewer-state-
+      # Ohne gespeicherten Stand kann Streamlit jede besuchte App als neuen Betrachter zählen, und der Lauf bleibt dabei grün.
+      # Zu erwarten ist das nur beim allerersten Lauf
+      - name: Warnen, wenn kein Betrachter-Zustand geladen wurde
+        if: steps.viewer-state.outputs.cache-matched-key == ''
+        run: |
+          TEXT="Kein gespeicherter Stand geladen: Jede besuchte App kann in der Streamlit-Statistik als neuer Betrachter erscheinen (zu erwarten nur beim allerersten Lauf)."
+          echo "::warning title=Betrachter-Zustand fehlt::$TEXT"
+          printf '### Betrachter-Zustand fehlt\n\n%s\n' "$TEXT" >> "$GITHUB_STEP_SUMMARY"
       - name: Wake sleeping demos (alle 5 Minuten, 4,5 Stunden)
         id: loop
         shell: bash
